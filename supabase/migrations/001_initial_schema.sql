@@ -7,34 +7,46 @@
 create extension if not exists "pgcrypto";
 
 -- -----------------------------------------------------------------------------
--- 列挙型
+-- 列挙型（SQL Editor で途中まで流したあと再実行する場合があるため冪等）
 -- -----------------------------------------------------------------------------
 
-create type public.project_status as enum (
-  'draft',
-  'in_progress',
-  'completed',
-  'archived'
-);
+do $$ begin
+  create type public.project_status as enum (
+    'draft',
+    'in_progress',
+    'completed',
+    'archived'
+  );
+exception
+  when duplicate_object then null;
+end $$;
 
-create type public.photo_category as enum (
-  'pre_construction', -- 施工前
-  'excavation',       -- 掘削
-  'foundation',       -- 基礎
-  'column_install',   -- 柱建込
-  'completion'        -- 完成
-);
+do $$ begin
+  create type public.photo_category as enum (
+    'pre_construction', -- 施工前
+    'excavation',       -- 掘削
+    'foundation',       -- 基礎
+    'column_install',   -- 柱建込
+    'completion'        -- 完成
+  );
+exception
+  when duplicate_object then null;
+end $$;
 
-create type public.generated_document_type as enum (
-  'photo_ledger',        -- 写真台帳
-  'completion_report'     -- 完成報告書
-);
+do $$ begin
+  create type public.generated_document_type as enum (
+    'photo_ledger',        -- 写真台帳
+    'completion_report'     -- 完成報告書
+  );
+exception
+  when duplicate_object then null;
+end $$;
 
 -- -----------------------------------------------------------------------------
 -- profiles（Auth と 1:1。表示名・ロール）
 -- -----------------------------------------------------------------------------
 
-create table public.profiles (
+create table if not exists public.profiles (
   id uuid primary key references auth.users (id) on delete cascade,
   full_name text,
   role text check (role in ('field_supervisor', 'office', 'admin')),
@@ -46,7 +58,7 @@ create table public.profiles (
 -- projects（案件）
 -- -----------------------------------------------------------------------------
 
-create table public.projects (
+create table if not exists public.projects (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   site_address text,
@@ -57,14 +69,14 @@ create table public.projects (
   updated_at timestamptz not null default now()
 );
 
-create index projects_status_idx on public.projects (status);
-create index projects_created_at_idx on public.projects (created_at desc);
+create index if not exists projects_status_idx on public.projects (status);
+create index if not exists projects_created_at_idx on public.projects (created_at desc);
 
 -- -----------------------------------------------------------------------------
 -- project_requirements（案件ごと必須カテゴリ・最小枚数）
 -- -----------------------------------------------------------------------------
 
-create table public.project_requirements (
+create table if not exists public.project_requirements (
   id uuid primary key default gen_random_uuid(),
   project_id uuid not null references public.projects (id) on delete cascade,
   category public.photo_category not null,
@@ -73,13 +85,13 @@ create table public.project_requirements (
   unique (project_id, category)
 );
 
-create index project_requirements_project_idx on public.project_requirements (project_id);
+create index if not exists project_requirements_project_idx on public.project_requirements (project_id);
 
 -- -----------------------------------------------------------------------------
 -- drawings（図面ファイル Storage パス）
 -- -----------------------------------------------------------------------------
 
-create table public.drawings (
+create table if not exists public.drawings (
   id uuid primary key default gen_random_uuid(),
   project_id uuid not null references public.projects (id) on delete cascade,
   storage_bucket text not null default 'drawings',
@@ -91,13 +103,13 @@ create table public.drawings (
   created_at timestamptz not null default now()
 );
 
-create index drawings_project_idx on public.drawings (project_id);
+create index if not exists drawings_project_idx on public.drawings (project_id);
 
 -- -----------------------------------------------------------------------------
 -- photos（現場写真メタデータ + AI 分類・OCR）
 -- -----------------------------------------------------------------------------
 
-create table public.photos (
+create table if not exists public.photos (
   id uuid primary key default gen_random_uuid(),
   project_id uuid not null references public.projects (id) on delete cascade,
   storage_bucket text not null default 'photos',
@@ -119,14 +131,14 @@ create table public.photos (
   updated_at timestamptz not null default now()
 );
 
-create index photos_project_idx on public.photos (project_id);
-create index photos_category_idx on public.photos (category);
+create index if not exists photos_project_idx on public.photos (project_id);
+create index if not exists photos_category_idx on public.photos (category);
 
 -- -----------------------------------------------------------------------------
 -- generated_documents（生成済み PDF 等）
 -- -----------------------------------------------------------------------------
 
-create table public.generated_documents (
+create table if not exists public.generated_documents (
   id uuid primary key default gen_random_uuid(),
   project_id uuid not null references public.projects (id) on delete cascade,
   doc_type public.generated_document_type not null,
@@ -137,7 +149,7 @@ create table public.generated_documents (
   created_at timestamptz not null default now()
 );
 
-create index generated_documents_project_idx on public.generated_documents (project_id);
+create index if not exists generated_documents_project_idx on public.generated_documents (project_id);
 
 -- -----------------------------------------------------------------------------
 -- updated_at トリガ
@@ -151,14 +163,17 @@ begin
 end;
 $$ language plpgsql;
 
+drop trigger if exists projects_set_updated_at on public.projects;
 create trigger projects_set_updated_at
   before update on public.projects
   for each row execute function public.set_updated_at();
 
+drop trigger if exists photos_set_updated_at on public.photos;
 create trigger photos_set_updated_at
   before update on public.photos
   for each row execute function public.set_updated_at();
 
+drop trigger if exists profiles_set_updated_at on public.profiles;
 create trigger profiles_set_updated_at
   before update on public.profiles
   for each row execute function public.set_updated_at();
@@ -176,25 +191,32 @@ alter table public.photos enable row level security;
 alter table public.generated_documents enable row level security;
 
 -- 例: ログインユーザーは全テーブル select/insert を許可（開発用。本番では絞る）
+drop policy if exists "authenticated_select_profiles" on public.profiles;
 create policy "authenticated_select_profiles"
   on public.profiles for select to authenticated using (true);
 
+drop policy if exists "authenticated_update_own_profile" on public.profiles;
 create policy "authenticated_update_own_profile"
   on public.profiles for update to authenticated
   using (auth.uid() = id) with check (auth.uid() = id);
 
+drop policy if exists "authenticated_all_projects" on public.projects;
 create policy "authenticated_all_projects"
   on public.projects for all to authenticated using (true) with check (true);
 
+drop policy if exists "authenticated_all_project_requirements" on public.project_requirements;
 create policy "authenticated_all_project_requirements"
   on public.project_requirements for all to authenticated using (true) with check (true);
 
+drop policy if exists "authenticated_all_drawings" on public.drawings;
 create policy "authenticated_all_drawings"
   on public.drawings for all to authenticated using (true) with check (true);
 
+drop policy if exists "authenticated_all_photos" on public.photos;
 create policy "authenticated_all_photos"
   on public.photos for all to authenticated using (true) with check (true);
 
+drop policy if exists "authenticated_all_generated_documents" on public.generated_documents;
 create policy "authenticated_all_generated_documents"
   on public.generated_documents for all to authenticated using (true) with check (true);
 
@@ -211,6 +233,7 @@ begin
 end;
 $$ language plpgsql security definer set search_path = public;
 
+drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();

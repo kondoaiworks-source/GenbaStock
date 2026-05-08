@@ -24,25 +24,35 @@ export default function NewFieldProjectPage() {
   const [drawingName, setDrawingName] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   function onDrawingChange(e: ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     setDrawingName(f ? f.name : null);
   }
 
-  function onSubmit(e: FormEvent) {
+  async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (!name.trim()) {
       setError("工事件名を入力してください。");
       return;
     }
     setError(null);
-    const id = addProject({
-      name: name.trim(),
-      siteAddress: siteAddress.trim(),
-      drawingFileName: drawingName,
-    });
-    router.push(`/field/projects/${id}`);
+    setBusy(true);
+    try {
+      const result = await addProject({
+        name: name.trim(),
+        siteAddress: siteAddress.trim(),
+        drawingFileName: drawingName,
+      });
+      if (!result.ok) {
+        setError(result.message);
+        return;
+      }
+      router.push(`/field/projects/${result.id}`);
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -130,8 +140,13 @@ export default function NewFieldProjectPage() {
             </p>
           ) : null}
 
-          <Button type="submit" size="lg" className="h-12 w-full text-base">
-            案件を保存して開く
+          <Button
+            type="submit"
+            size="lg"
+            className="h-12 w-full text-base"
+            disabled={busy}
+          >
+            {busy ? "保存中…" : "案件を保存して開く"}
           </Button>
         </form>
       </main>
